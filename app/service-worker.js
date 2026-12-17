@@ -1,10 +1,11 @@
-const CACHE_NAME = "meetingassistant-v11";
+const CACHE_NAME = "meetingassistant-v1.1";
 const ASSETS_TO_CACHE = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
   "./audio-capturer.js",
+  "./audio-chunker.js",
   "./doc-exporter.js",
   "./supabase-config.js",
   "./session-guard.js",

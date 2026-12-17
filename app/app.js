@@ -525,32 +525,62 @@ document.addEventListener("DOMContentLoaded", () => {
       else if (mimeType.includes("wav")) ext = "wav";
       else if (mimeType.includes("mpeg") || mimeType.includes("mp3")) ext = "mp3";
 
-      // Step 1: Send audio as multipart FormData (avoids base64 issues)
-      const formData = new FormData();
-      formData.append("file", audioBlob, `meeting_audio.${ext}`);
+      // Step 1: Transcribe audio (chunked if > 10MB or > 25 mins, otherwise single request)
+      const MAX_SINGLE_BYTES = 10 * 1024 * 1024;
+      const MAX_SINGLE_SECONDS = 1500;
+      let rawTranscript = "";
 
-      updateAIStatus(`🚀 Uploading ${(audioBlob.size / (1024*1024)).toFixed(1)} MB audio file to transcription API...`);
+      const transcribeSingleChunk = async (blobToSend, fileName) => {
+        const formData = new FormData();
+        formData.append("file", blobToSend, fileName);
 
-      const transcribeRes = await fetch(`${supabaseUrl}/functions/v1/transcribe-audio`, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${accessToken}`
-          // Do NOT set Content-Type — browser sets it automatically with boundary for FormData
-        },
-        body: formData
-      });
+        const transcribeRes = await fetch(`${supabaseUrl}/functions/v1/transcribe-audio`, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${accessToken}`
+            // Do NOT set Content-Type — browser sets it automatically with boundary for FormData
+          },
+          body: formData
+        });
 
-      if (!transcribeRes.ok) {
-        let errMsg = "Transcription failed";
-        try { 
-          const errJson = await transcribeRes.json(); 
-          errMsg = errJson.error || errJson.message || errMsg; 
-        } catch {}
-        throw new Error(errMsg);
+        if (!transcribeRes.ok) {
+          let errMsg = "Transcription failed";
+          try {
+            const errJson = await transcribeRes.json();
+            errMsg = errJson.error || errJson.message || errMsg;
+          } catch {}
+          throw new Error(errMsg);
+        }
+
+        const transcribeData = await transcribeRes.json();
+        return transcribeData.transcript || "";
+      };
+
+      if ((audioBlob.size > MAX_SINGLE_BYTES || durationSeconds > MAX_SINGLE_SECONDS) && window.AudioChunker) {
+        updateAIStatus(`📦 Large/long audio detected (${(audioBlob.size / (1024 * 1024)).toFixed(1)} MB). Splitting into safe chunks...`);
+        const { chunks, totalDuration } = await window.AudioChunker.chunkAudio(audioBlob, 300, (msg) => {
+          updateAIStatus(msg);
+        });
+        if (totalDuration > 0 && !durationSeconds) {
+          durationSeconds = Math.round(totalDuration);
+        }
+
+        const transcriptParts = [];
+        for (let i = 0; i < chunks.length; i++) {
+          const chunk = chunks[i];
+          const chunkExt = (chunk.type || "").includes("wav") ? "wav" : ext;
+          updateAIStatus(`🚀 Transcribing part ${i + 1} of ${chunks.length} (${(chunk.size / (1024 * 1024)).toFixed(1)} MB)...`);
+          updateCaptureStatus("transcribing", `Transcribing (${i + 1}/${chunks.length})...`);
+          const partText = await transcribeSingleChunk(chunk, `meeting_part_${i + 1}.${chunkExt}`);
+          if (partText.trim()) {
+            transcriptParts.push(partText.trim());
+          }
+        }
+        rawTranscript = transcriptParts.join(" ");
+      } else {
+        updateAIStatus(`🚀 Uploading ${(audioBlob.size / (1024 * 1024)).toFixed(1)} MB audio file to transcription API...`);
+        rawTranscript = await transcribeSingleChunk(audioBlob, `meeting_audio.${ext}`);
       }
-
-      const transcribeData = await transcribeRes.json();
-      const rawTranscript = transcribeData.transcript || "";
 
       updateAIStatus(`✅ Transcription Complete (${rawTranscript.length} characters).\n\n🤖 Generating AI Meeting Summary via Groq AI...`);
       updateCaptureStatus("transcribing", "Summarizing...");
